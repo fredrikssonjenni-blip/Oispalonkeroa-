@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="fi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Oispalonkeroa</title>
+
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700&display=swap" rel="stylesheet">
+
+<style>
+:root{
+--bg:#ffeef6; /* hennon vaaleanpunainen */
+--tile-bg:#fff;
+--accent:#e74c89;
+--board-bg:#f7cfe0;
+}
+html,body{height:100%;margin:0;font-family:'Playfair Display', serif;background:var(--bg);color:#222}
+.container{max-width:720px;margin:18px auto;padding:12px}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.title{font-size:28px;font-weight:700}
+.status{display:flex;gap:12px;align-items:center}
+.meter{display:flex;flex-direction:column;align-items:flex-start;font-size:12px}
+.meter .bar{width:140px;height:12px;background:#eee;border-radius:8px;overflow:hidden;margin-top:6px}
+.meter .fill{height:100%;width:0%;background:linear-gradient(90deg,#ffb3d6,#ff6f9a)}
+.controls{display:flex;gap:8px;align-items:center}
+button{background:var(--accent);color:white;border:none;padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:700}
+button.secondary{background:#444}
+.score{font-size:14px}
+.board-wrap{background:var(--board-bg);padding:16px;border-radius:12px;box-shadow:0 6px 18px rgba(0,0,0,0.08)}
+.board{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:12px;background:transparent;border-radius:8px}
+.cell{background:rgba(255,255,255,0.6);min-height:86px;border-radius:10px;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
+.tile{position:absolute;inset:0;margin:0;display:flex;align-items:center;justify-content:center;transform-origin:center;transition:transform 140ms linear, top 140ms linear, left 140ms linear}
+.tile img{max-width:78%;max-height:78%;pointer-events:none;display:block}
+.info{margin-top:12px;font-size:13px;color:#333}
+.footer{margin-top:10px;font-size:12px;color:#666}
+.overlay{position:fixed;left:0;top:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.4);z-index:40}
+.dialog{background:white;padding:18px;border-radius:10px;text-align:center;max-width:90%;box-shadow:0 8px 30px rgba(0,0,0,0.2)}
+</style>
+</head>
+<body>
+<div class="container">
+<header>
+<div>
+<div class="title">yhdet vielä — <span style="font-size:14px;font-weight:400">Oispalonkeroa</span></div>
+<div class="score" id="score">Pisteet: 0</div>
+</div>
+
+<div class="status">
+<div class="meter">
+<div style="font-size:13px;font-weight:700">Kovin känni</div>
+<div class="bar" aria-hidden><div class="fill" id="meter1"></div></div>
+</div>
+<div class="meter">
+<div style="font-size:13px;font-weight:700">Humalatila</div>
+<div class="bar" aria-hidden><div class="fill" id="meter2"></div></div>
+</div>
+<div class="controls">
+<button id="undo" class="secondary">Kumoa</button>
+<button id="restart">Uudelleen</button>
+</div>
+</div>
+</header>
+
+<div class="board-wrap">
+<div class="board" id="board" aria-label="Pelikenttä"></div>
+</div>
+
+<div class="info">
+Ohje: käytä nuolia tai WASD liikuttaaksesi ruudukkoa. Yhdistä kaksi samaa juomaa saadaksesi seuraavan. Pääset voittoon kun luot viimeisen juoman tai peli loppuu kun liikkeitä ei ole.
+</div>
+
+<div class="footer">Tehty: Oispalonkeroa — voit julkaista tämän tiedoston sellaisenaan (esim. GitHub Pages)</div>
+</div>
+
+<!-- Pelikoodi -->
+<script>
+/*
+4x4 2048-tyylinen peli,
+tasot vastaavat käyttäjän antamaa juomajärjestystä (kuva-URLit).
+*/
+
+const DRINK_IMAGES = [
+"https://pintplease.s3.eu-west-1.amazonaws.com/beer/profile/coop_grapefruit_long_drink_light_grapefruit_358249-1.jpg",
+"https://cdn.s-cloud.fi/v1/w720h720@_q75/assets/dam-id/94Z1W9x0K6HBZUqQHDupAi.webp",
+"https://www.olvi.fi/app/uploads/2025/03/preview-9.jpeg",
+"https://public.keskofiles.com/f/k-ruoka/product/6415600589581?w=700&h=390&fit=max&auto=format&fm=jpg&cs=srgb",
+"https://cdn.s-cloud.fi/v1/w720h720@_q75/assets/dam-id/3p-Cfnsn42NA6sin3KpWeq.webp",
+"https://public.keskofiles.com/f/k-ruoka/product/6412700013558",
+"https://public.keskofiles.com/f/k-ruoka/product/6415600575096",
+"https://www.minimani.fi/media/catalog/product/cache/58970640eae9cd53b3f804c3af05bfca/d/9/d9a7a9f18a2a3d9809fae96812f9ce17846f6348_6413605154384.jpg",
+"https://public.keskofiles.com/f/k-ruoka/product/6413605286672?w=700&h=390&fit=max&auto=format&fm=jpg&cs=srgb"
+];
+
+// Pelin tila: 4x4 taulukko, arvot: 0=tyhjä, 1..N = taso (1=ensimmäinen kuva)
+const SIZE = 4;
+let grid = [];
+let score = 0;
+let canUndo = false;
+let prevState = null;
+
+const boardEl = document.getElementById('board');
+const scoreEl = document.getElementById('score');
+const meter1 = document.getElementById('meter1');
+const meter2 = document.getElementById('meter2');
+
+function reset(){
+grid = Array.from({length: SIZE},()=>Array(SIZE).fill(0));
+score = 0;
+canUndo = false;
+prevState = null;
+spawnRandom();
+spawnRandom();
+render();
+updateMeters();
+}
+
+function spawnRandom(){
+const empties = [];
+for(let r=0;r<SIZE;r++) for(let c=0;c<SIZE;c++) if(grid[r][c]===0) empties.push([r,c]);
+if(!empties.length) return;
+const [r,c] = empties[Math.floor(Math.random()*empties.length)];
+grid[r][c] = 1; // aina perustaso aluksi
+}
+
+function copyState(){
+return { grid: grid.map(row=>row.slice()), score };
+}
+
+function restoreState(s){
+grid = s.grid.map(row=>row.slice());
+score = s.score;
+render();
+updateScore();
+updateMeters();
+}
+
+function move(dir){ // 0=up,1=right,2=down,3=left
+// tallenna undo-tila
+prevState = copyState();
+canUndo = true;
+
+let moved=false;
+const merged = Array.from({length:SIZE},()=>Array(SIZE).fill(false));
+
+const iterate = {
+0: {rStart:0, rEnd:SIZE, rStep:1, cStart:0, cEnd:SIZE, cStep:1}, // up
+2: {rStart:SIZE-1, rEnd:-1, rStep:-1, cStart:0, cEnd:SIZE, cStep:1}, // down
+3: {rStart:0, rEnd:SIZE, rStep:1, cStart:0, cEnd:SIZE, cStep:1}, // left
+1: {rStart:0, rEnd:SIZE, rStep:1, cStart:SIZE-1, cEnd:-1, cStep:-1} // right
+}[dir];
+
+const dr = [ -1, 0, 1, 0 ];
+const dc = [ 0, 1, 0, -1 ];
+
+for(let i=iterate.rStart; i!==iterate.rEnd; i+=iterate.rStep){
+for(let j=iterate.cStart; j!==iterate.cEnd; j+=iterate.cStep){
+if(grid[i][j]===0) continue;
+let r=i, c=j;
+while(true){
+const nr = r + dr[dir], nc = c + dc[dir];
+if(nr<0||nr>=SIZE||nc<0||nc>=SIZE) break;
+if(grid[nr][nc]===0){
+grid[nr][nc]=grid[r][c];
+grid[r][c]=0;
+r=nr; c=nc;
+moved=true;
+continue;
+} else if(grid[nr][nc] === grid[r][c] && !merged[nr][nc]){
+// yhdistä
+const nextLevel = grid[r][c] + 1;
+// jos ylittää saatavilla olevat levelit, rajoitetaan maksimiin
+grid[nr][nc] = Math.min(nextLevel, DRINK_IMAGES.length);
+grid[r][c] = 0;
+merged[nr][nc]=true;
+score += grid[nr][nc]*10;
+moved=true;
+break;
+} else break;
+}
+}
+}
+
+if(moved){
+spawnRandom();
+render();
+updateScore();
+updateMeters();
+if(checkWin()){
+showDialog("Voitto! Löysit viimeisen lonkeron 🎉");
+} else if(!movesAvailable()){
+showDialog("Peli loppui — ei mahdollisia siirtoja.");
+}
+} else {
+// ei siirtoa -> peru undo-tallennus
+prevState = null;
+canUndo = false;
+}
+}
+
+function movesAvailable(){
+for(let r=0;r<SIZE;r++) for(let c=0;c<SIZE;c++){
+if(grid[r][c]===0) return true;
+const v = grid[r][c];
+if(r+1<SIZE && grid[r+1][c]===v) return true;
+if(c+1<SIZE && grid[r][c+1]===v) return true;
+}
+return false;
+}
+
+function checkWin(){
+// win if any tile reached max level (equal to number of images)
+for(let r=0;r<SIZE;r++) for(let c=0;c<SIZE;c++) if(grid[r][c]===DRINK_IMAGES.length) return true;
+return false;
+}
+
+function render(){
+boardEl.innerHTML = "";
+// create empty cells
+for(let r=0;r<SIZE;r++){
+for(let c=0;c<SIZE;c++){
+const cell = document.createElement('div');
+cell.className='cell';
+cell.dataset.r = r; cell.dataset.c = c;
+boardEl.appendChild(cell);
+}
+}
+// place tiles (absolute inside cells)
+for(let r=0;r<SIZE;r++){
+for(let c=0;c<SIZE;c++){
+const val = grid[r][c];
+if(val>0){
+const cellIndex = r*SIZE + c;
+const cell = boardEl.children[cellIndex];
+const tile = document.createElement('div');
+tile.className='tile';
+// slight scale for higher levels
+const scale = 1 + (val-1)*0.02;
+tile.style.transform = `scale(${scale})`;
+const img = document.createElement('img');
+const idx = Math.min(val-1, DRINK_IMAGES.length-1);
+img.src = DRINK_IMAGES[idx];
+img.alt = "juoma";
+tile.appendChild(img);
+cell.appendChild(tile);
+}
+}
+}
+}
+
+function updateScore(){
+scoreEl.textContent = 'Pisteet: ' + score;
+}
+
+function updateMeters(){
+// mittarit perustuvat pelitilaan: kovin känni = % edistyksestä kohti voittoa (max-tile)
+// humalatila = suhteellinen summa tasoista
+const maxLevel = DRINK_IMAGES.length;
+let best=0, sum=0, count=0;
+for(let r=0;r<SIZE;r++) for(let c=0;c<SIZE;c++){
+const v = grid[r][c];
+if(v>0){
+best = Math.max(best, v);
+sum += v;
+count++;
+}
+}
+const progressToWin = (best-1) / (maxLevel-1); // 0..1
+const avg = count? (sum / (SIZE*SIZE*maxLevel)) : 0; // 0..some small
+meter1.style.width = Math.round(progressToWin*100) + '%';
+meter2.style.width = Math.min(100, Math.round(avg*300)) + '%';
+}
+
+/* Input handling */
+window.addEventListener('keydown', (e)=>{
+const key = e.key;
+if(['ArrowUp','w','W'].includes(key)) { e.preventDefault(); move(0); }
+else if(['ArrowRight','d','D'].includes(key)) { e.preventDefault(); move(1); }
+else if(['ArrowDown','s','S'].includes(key)) { e.preventDefault(); move(2); }
+else if(['ArrowLeft','a','A'].includes(key)) { e.preventDefault(); move(3); }
+else if(key==='u' || key==='U'){ undo(); }
+});
+
+document.getElementById('restart').addEventListener('click', reset);
+document.getElementById('undo').addEventListener('click', undo);
+
+function undo(){
+if(canUndo && prevState){
+restoreState(prevState);
+prevState = null;
+canUndo = false;
+}
+}
+
+/* Touch swipe for mobile */
+let touchStartX=null, touchStartY=null;
+window.addEventListener('touchstart', e=>{
+if(e.touches.length===1){
+touchStartX = e.touches[0].clientX;
+touchStartY = e.touches[0].clientY;
+}
+});
+window.addEventListener('touchend', e=>{
+if(touchStartX===null) return;
+const dx = (e.changedTouches[0].clientX - touchStartX);
+const dy = (e.changedTouches[0].clientY - touchStartY);
+if(Math.abs(dx)>30 || Math.abs(dy)>30){
+if(Math.abs(dx) > Math.abs(dy)){
+if(dx>0) move(1); else move(3);
+} else {
+if(dy>0) move(2); else move(0);
+}
+}
+touchStartX = null; touchStartY = null;
+});
+
+/* Dialog */
+function showDialog(msg){
+const overlay = document.createElement('div'); overlay.className='overlay';
+const dlg = document.createElement('div'); dlg.className='dialog';
+dlg.innerHTML = `<div style="font-weight:700;margin-bottom:8px">${msg}</div>`;
+const btn = document.createElement('button'); btn.textContent='Uudelleen';
+btn.addEventListener('click', ()=>{ document.body.removeChild(overlay); reset(); });
+dlg.appendChild(btn);
+overlay.appendChild(dlg);
+document.body.appendChild(overlay);
+}
+
+/* Aloita */
+reset();
+</script>
+</body>
+</html>
